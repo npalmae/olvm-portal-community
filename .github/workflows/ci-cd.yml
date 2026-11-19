@@ -1,0 +1,65 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, feat/identity-explore]
+  pull_request:
+    branches: [main, feat/identity-explore]
+
+concurrency:
+  group: cicd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+
+  deploy:
+    name: Deploy to server
+    # Solo despliega pushes a la rama activa; nunca PRs (el runner vive en el server)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/identity-explore'
+    needs: build
+    runs-on: [self-hosted, linux, x64, virtualportal]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync code to app directory
+        run: |
+          rsync -a --delete \
+            --exclude='/.env*' \
+            --exclude='/data/' \
+            --exclude='/.git/' \
+            --exclude='/*.bak*' \
+            ./ /home/sixmanager/virtual-portal/
+
+      - name: Rebuild and restart containers
+        run: |
+          cd /home/sixmanager/virtual-portal
+          docker compose up -d --build
+          docker image prune -f
+
+      - name: Health check
+        run: |
+          sleep 15
+          code=$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:3000/)
+          echo "HTTP $code"
+          test "$code" = "200" -o "$code" = "307"
